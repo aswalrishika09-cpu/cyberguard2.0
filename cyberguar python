@@ -1,0 +1,165 @@
+from flask import Flask, render_template_string, request
+import json
+import os
+
+app = Flask(__name__)
+
+# --- BACKEND DATABASE LOGIC ---
+DB_FILE = "scan_history.json"
+
+def load_history():
+    if os.path.exists(DB_FILE):
+        with open(DB_FILE, "r") as f:
+            return json.load(f)
+    return []
+
+def save_to_history(entry):
+    history = load_history()
+    history.insert(0, entry)  # Add new scan to the top
+    with open(DB_FILE, "w") as f:
+        json.dump(history, f, indent=4)
+
+# --- HTML FRONTEND WITH DATA DASHBOARD ---
+HTML_TEMPLATE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <title>CyberGuard | Data Edition</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .container { background: #1e293b; padding: 30px; border-radius: 12px; width: 100%; max-width: 600px; box-shadow: 0 10px 15px rgba(0,0,0,0.3); }
+        h2 { color: #38bdf8; text-align: center; }
+        .section { background: #161e2d; padding: 15px; border-radius: 8px; margin-bottom: 15px; border: 1px solid #334155; }
+        input, select, textarea { width: 100%; padding: 10px; margin: 8px 0; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: white; box-sizing: border-box; }
+        button { width: 100%; padding: 15px; background: #38bdf8; border: none; color: #0f172a; font-weight: bold; border-radius: 6px; cursor: pointer; }
+        
+        /* GAUGE & STATS */
+        .gauge-wrapper { position: relative; width: 200px; height: 100px; margin: 20px auto; overflow: hidden; }
+        .gauge-bg { width: 200px; height: 200px; border-radius: 50%; border: 20px solid #334155; box-sizing: border-box; }
+        .gauge-fill { 
+            position: absolute; top: 0; left: 0; width: 200px; height: 200px; 
+            border-radius: 50%; border: 20px solid transparent; 
+            border-bottom-color: {{ 'red' if result and result.percent > 60 else ('orange' if result and result.percent > 0 else 'green') }};
+            border-right-color: {{ 'red' if result and result.percent > 60 else ('orange' if result and result.percent > 0 else 'green') }};
+            transform: rotate({{ -45 + (result.percent * 1.8 if result else 0) }}deg);
+            transition: transform 2s ease-out; box-sizing: border-box;
+        }
+        .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; text-align: center; font-size: 0.8rem; }
+        .stat-card { background: #161e2d; padding: 10px; border-radius: 6px; border: 1px solid #334155; }
+
+        .history-container { width: 100%; max-width: 800px; margin-top: 40px; background: #1e293b; padding: 20px; border-radius: 12px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.85rem; }
+        th, td { text-align: left; padding: 12px; border-bottom: 1px solid #334155; }
+        
+        .refresh-btn { background: #10b981; color: white; padding: 12px 25px; border-radius: 6px; text-decoration: none; font-weight: bold; display: none; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>🛡️ CyberGuard Pro</h2>
+
+        {% if not result %}
+        <form method="POST">
+            <div class="section"><label>🌐 URL SCAN</label><input type="text" name="url" placeholder="https://..."></div>
+            <div class="section"><label>📧 EMAIL SCAN</label><input type="text" name="sender" placeholder="Sender..."><textarea name="body" rows="2"></textarea></div>
+            <div class="section">
+                <label>📱 APP VERIFICATION</label>
+                <select name="app_sms"><option value="0">No SMS Permissions</option><option value="1">Requests SMS Access</option></select>
+                <select name="app_source"><option value="0">Official Store</option><option value="1">Unofficial Source</option></select>
+            </div>
+            <button type="submit">Analyze Source</button>
+        </form>
+        {% else %}
+        <div class="gauge-wrapper"><div class="gauge-bg"></div><div class="gauge-fill"></div></div>
+        <div style="text-align:center; margin-top:-30px; font-size:1.5rem;"><b>{{ result.percent }}%</b></div>
+
+        <div style="text-align: center; margin-top: 20px; padding: 15px; background: #161e2d; border-radius: 8px;">
+            <strong>VERDICT: {{ result.verdict }}</strong><br>
+            <small style="color: #94a3b8;">{{ result.why }}</small>
+        </div>
+
+        <div style="text-align: center; margin-top: 20px;">
+            <a href="/" id="reset-link" class="refresh-btn">🔄 New Scan</a>
+            <p id="timer-msg" style="color: #f59e0b;">System cooling down... <span id="timer-text">30</span>s</p>
+        </div>
+
+        <script>
+            let timeLeft = 30;
+            const timerText = document.getElementById('timer-text');
+            const resetLink = document.getElementById('reset-link');
+            const countdown = setInterval(() => {
+                timeLeft--;
+                if(timerText) timerText.innerText = timeLeft;
+                if (timeLeft <= 0) {
+                    clearInterval(countdown);
+                    document.getElementById('timer-msg').style.display = 'none';
+                    resetLink.style.display = 'inline-block';
+                }
+            }, 1000);
+        </script>
+        {% endif %}
+
+        <div class="stats-grid">
+            <div class="stat-card">Total Scans: <b>{{ total_scans }}</b></div>
+            <div class="stat-card">Threats Found: <b style="color: #ef4444;">{{ total_threats }}</b></div>
+        </div>
+    </div>
+
+    <div class="history-container">
+        <h3>📜 Master Scan Log (Saved to JSON)</h3>
+        <table>
+            <tr><th>Target</th><th>Risk %</th><th>Verdict</th></tr>
+            {% for item in history %}
+            <tr>
+                <td>{{ item.target }}</td>
+                <td>{{ item.percent }}%</td>
+                <td style="color: {{ 'red' if item.percent > 60 else ('orange' if item.percent > 0 else '#10b981') }}; font-weight: bold;">{{ item.verdict }}</td>
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+</body>
+</html>
+"""
+
+@app.route("/", methods=["GET", "POST"])
+def analyze():
+    history = load_history()
+    total_scans = len(history)
+    total_threats = len([h for h in history if h['percent'] > 0])
+    
+    result = None
+    if request.method == "POST":
+        url = request.form.get("url", "")
+        sender = request.form.get("sender", "")
+        body = request.form.get("body", "").lower()
+        app_sms = request.form.get("app_sms", "0")
+        app_source = request.form.get("app_source", "0")
+        
+        score = 0.0
+        why = []
+        if url:
+            if "https://" not in url.lower(): score += 2.0; why.append("No HTTPS")
+            if "@" in url: score += 3.0; why.append("URL Masking")
+        if sender:
+            if any(d in sender.lower() for d in ["@gmail", "@yahoo"]): score += 3.0; why.append("Public Email")
+            if any(w in body for w in ["urgent", "suspended"]): score += 3.0; why.append("Fear Tactics")
+        if app_sms == "1": score += 5.0; why.append("SMS Hijacking")
+        if app_source == "1": score += 3.0; why.append("Sideloading")
+
+        percent = min((score / 15.0) * 100, 100)
+        verdict = "CRITICAL" if percent > 60 else "SUSPICIOUS" if percent > 0 else "CLEAN"
+
+        result = {"percent": round(percent, 1), "why": " | ".join(why) or "No threats", "verdict": verdict}
+        
+        # SAVE TO BACKEND DATABASE
+        target = url or sender or "App Scan"
+        save_to_history({"target": target[:30], "percent": result['percent'], "verdict": verdict})
+        
+        # Refresh history for display
+        history = load_history()
+
+    return render_template_string(HTML_TEMPLATE, result=result, history=history[:10], total_scans=total_scans, total_threats=total_threats)
+
+if __name__ == "__main__":
+    app.run(debug=True)
